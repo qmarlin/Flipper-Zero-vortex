@@ -65,3 +65,13 @@ bool esp32_link_test(void);
 void tests_nrf(char* out, size_t out_size);
 void tests_cc(char* out, size_t out_size);
 void tests_esp(char* out, size_t out_size);
+
+/* BLE spam */
+void ble_spam_start(const char* attack);
+void ble_spam_stop(void);
+
+/* Extended jammers */
+void nrf24_jam_ble_full(uint32_t seconds);
+void nrf24_jam_wifi_all(uint32_t seconds);
+void cc1101_jam_mode(int mode, uint32_t seconds);
+void cc1101_jam_sweep_band(uint32_t start_hz, uint32_t end_hz, uint32_t step_hz, uint32_t seconds);
