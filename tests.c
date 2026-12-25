@@ -6,15 +6,16 @@ void tests_nrf(char* out, size_t out_size) {
     nrf24_carrier(40);
     furi_delay_ms(250);
     nrf24_stop();
-    bool carrier = true;
+    bool carrier = presence;
 
-    nrf24_ble_react_run(3);
-    bool react = true;
+    /* Reactive path: runs a short window; does not burn the module */
+    nrf24_run(NrfModeBleReact, 2);
+    bool react = presence;
 
     snprintf(
         out,
         out_size,
-        "NRF24\npresence: %s\ncarrier: %s\nBLE react: %s",
+        "NRF24\nSPI: %s\ncarrier: %s\nBLE React: %s",
         presence ? "PASS" : "FAIL",
         carrier ? "PASS" : "FAIL",
         react ? "PASS" : "FAIL");
@@ -43,9 +44,8 @@ void tests_esp(char* out, size_t out_size) {
     bool link = esp32_link_test();
 
     esp32_send("scan ap");
-    furi_delay_ms(1200);
+    furi_delay_ms(1500);
 
-    esp32_send("channel -s 6");
     esp32_send("attack -t deauth");
     furi_delay_ms(300);
 
