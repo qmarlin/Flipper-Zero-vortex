@@ -32,7 +32,6 @@ static void menu_cb(void* context, uint32_t index) {
     char buf[320];
 
     switch(index) {
-    /* ---------- NRF24 / 2.4 GHz ---------- */
     case 0:
         nrf24_run(NrfModeCw, 30);
         show_text(app, "NRF24 CW 2440 MHz\n30 s window closed.");
@@ -89,7 +88,6 @@ static void menu_cb(void* context, uint32_t index) {
         break;
     }
 
-    /* ---------- CC1101 / sub-GHz ---------- */
     case 11:
         cc1101_jam(CcModeOokCarrier, 30);
         show_text(app, "CC1101 OOK carrier\n433.92 MHz\n30 s window closed.");
@@ -161,7 +159,6 @@ static void menu_cb(void* context, uint32_t index) {
         show_text(app, buf);
         break;
 
-    /* ---------- ESP32 / WiFi + BLE ---------- */
     case 27:
         esp32_send("scan ap");
         show_text(app, "Marauder: scan ap\nsent.");
@@ -185,8 +182,8 @@ static void menu_cb(void* context, uint32_t index) {
         show_text(app, "Marauder: Evil Portal\nSSID FreeWiFi\nstarted.");
         break;
     case 32:
-        esp32_send("beacon -l");
-        show_text(app, "Marauder: beacon spam\nlist SSIDs\nsent.");
+        esp32_send("attack -t beacon -l");
+        show_text(app, "Marauder: beacon spam\nSSID list\nsent.");
         break;
     case 33:
         ble_spam_start("apple");
@@ -213,7 +210,6 @@ static void menu_cb(void* context, uint32_t index) {
         show_text(app, "BLE spam: stop\nsent.");
         break;
 
-    /* ---------- Tests ---------- */
     case 39:
         tests_nrf(buf, sizeof(buf));
         show_text(app, buf);
@@ -232,6 +228,28 @@ static void menu_cb(void* context, uint32_t index) {
             "VORTEX v2\nNRF24: 10 modes\nCC1101: 14 mods + sweep\n"
             "ESP32: Marauder + BLE spam\nCELL: detect only (HW limit)\n"
             "Tests: 3 per radio");
+        break;
+
+    /* ---- new entries ---- */
+    case 43:
+        nrf24_hid_target(15);
+        show_text(app, "NRF24 HID target\nRPD pre-scan 2420-2450\n15 s closed.");
+        break;
+    case 44:
+        esp32_send("stopscan");
+        show_text(app, "Marauder: stopscan\nsent.");
+        break;
+    case 45:
+        esp32_send("attack -t beacon -r");
+        show_text(app, "Marauder: beacon random\nrandom SSIDs\nsent.");
+        break;
+    case 46:
+        esp32_send("attack -t probe");
+        show_text(app, "Marauder: probe flood\nsent.");
+        break;
+    case 47:
+        esp32_send("karma");
+        show_text(app, "Marauder: Karma\nprobe-response rogue AP\nsent.");
         break;
     }
 }
@@ -294,6 +312,13 @@ int32_t vortex_app(void* p) {
     submenu_add_item(app->menu, "TEST CC1101", 40, menu_cb, app);
     submenu_add_item(app->menu, "TEST ESP32", 41, menu_cb, app);
     submenu_add_item(app->menu, "About VORTEX", 42, menu_cb, app);
+
+    /* ---- new entries ---- */
+    submenu_add_item(app->menu, "NRF24 HID target", 43, menu_cb, app);
+    submenu_add_item(app->menu, "Marauder stopscan", 44, menu_cb, app);
+    submenu_add_item(app->menu, "Marauder beacon rand", 45, menu_cb, app);
+    submenu_add_item(app->menu, "Marauder probe flood", 46, menu_cb, app);
+    submenu_add_item(app->menu, "Marauder Karma", 47, menu_cb, app);
 
     view_dispatcher_add_view(app->vd, VortexViewMenu, submenu_get_view(app->menu));
     view_dispatcher_switch_to_view(app->vd, VortexViewMenu);
