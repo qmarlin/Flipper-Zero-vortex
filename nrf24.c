@@ -208,3 +208,36 @@ void nrf24_scan(int8_t* out, size_t n) {
     }
     nrf24_stop();
 }
+
+/* nrf24.c addition */
+void nrf24_jam_ble_full(uint32_t seconds) {
+    if(!nrf_inited) nrf24_init();
+
+    /* Continuous carrier across the three BLE advertising channels,
+     * longer dwell than BLE Adv — swamps the advertising interval.
+     */
+    const uint8_t ch[3] = {2, 26, 80};
+    uint32_t end = furi_get_tick() + furi_ms_to_ticks(seconds * 1000);
+    size_t i = 0;
+
+    while(furi_get_tick() < end) {
+        nrf24_carrier(ch[i++ % 3]);
+        furi_delay_ms(8);
+    }
+    nrf24_stop();
+}
+
+void nrf24_jam_wifi_all(uint32_t seconds) {
+    if(!nrf_inited) nrf24_init();
+
+    /* 1-13 WiFi channels, 5 ms dwell each */
+    uint32_t end = furi_get_tick() + furi_ms_to_ticks(seconds * 1000);
+    uint8_t ch = 0;
+
+    while(furi_get_tick() < end) {
+        nrf24_carrier(ch);
+        ch = (ch + 1) % 13;
+        furi_delay_ms(5);
+    }
+    nrf24_stop();
+}
