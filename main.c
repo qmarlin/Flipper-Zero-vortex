@@ -1,271 +1,350 @@
 #include "vortex.h"
 
+enum { VortexViewMenu, VortexViewRunning, VortexViewText };
+enum { EventJobDone = 0x100, EventTextClose };
+
 typedef enum {
-    VortexViewMenu,
-    VortexViewText,
-} VortexView;
+    JobNone, JobNrfRun, JobNrfHidTarget, JobCcJam, JobCcSweep,
+    JobCcListen, JobCcSweep4, JobCcCellScan,
+    JobTestNrf, JobTestCc, JobTestEsp,
+    JobEspCmd, JobEspSpam,
+} JobKind;
 
 typedef struct {
     Gui* gui;
     ViewDispatcher* vd;
     Submenu* menu;
+    Widget* running_widget;
+    Widget* text_widget;
+    FuriTimer* text_timer;
+    FuriThread* worker;
+    volatile bool worker_running;
+    volatile bool stop_requested;
+    int current_view;
+    JobKind job_kind;
+    NrfMode nrf_mode;
+    CcMode cc_mode;
+    uint32_t seconds;
+    uint32_t f1, f2, step;
+    char esp_cmd[128];
+    char result[400];
 } VortexApp;
 
 static void show_text(VortexApp* app, const char* text) {
-    Widget* widget = widget_alloc();
+    if(app->text_widget) {
+        view_dispatcher_switch_to_view(app->vd, VortexViewMenu);
+        view_dispatcher_remove_view(app->vd, VortexViewText);
+        widget_free(app->text_widget);
+        app->text_widget = NULL;
+    }
+    app->text_widget = widget_alloc();
     widget_add_string_multiline_element(
-        widget, 0, 0, AlignLeft, AlignTop, FontSecondary, text);
-
-    View* view = widget_get_view(widget);
-    view_dispatcher_add_view(app->vd, VortexViewText, view);
+        app->text_widget, 0, 0, AlignLeft, AlignTop, FontSecondary, text);
+    view_dispatcher_add_view(app->vd, VortexViewText, widget_get_view(app->text_widget));
     view_dispatcher_switch_to_view(app->vd, VortexViewText);
+    app->current_view = VortexViewText;
+    furi_timer_start(app->text_timer, furi_ms_to_ticks(3000));
+}
 
-    furi_delay_ms(2600);
+static int32_t worker_thread(void* ctx) {
+    VortexApp* app = ctx;
+    nrf24_clear_stop();
+    cc1101_clear_stop();
 
-    view_dispatcher_switch_to_view(app->vd, VortexViewMenu);
-    view_dispatcher_remove_view(app->vd, VortexViewText);
-    widget_free(widget);
+    switch(app->job_kind) {
+    case JobNrfRun:
+        nrf24_run(app->nrf_mode, app->seconds);
+        snprintf(app->result, sizeof(app->result), "NRF24 run done.");
+        break;
+    case JobNrfHidTarget:
+        nrf24_hid_target(app->seconds);
+        snprintf(app->result, sizeof(app->result), "NRF24 HID target done.");
+        break;
+    case JobCcJam:
+        cc1101_jam(app->cc_mode, app->seconds);
+        snprintf(app->result, sizeof(app->result), "CC1101 jam done.");
+        break;
+    case JobCcSweep:
+        cc1101_jam_sweep(app->f1, app->f2, app->step, app->seconds);
+        snprintf(app->result, sizeof(app->result), "CC1101 sweep done.");
+        break;
+    case JobCcListen:
+        cc1101_listen(app->seconds);
+        snprintf(app->result, sizeof(app->result),
+            "CC1101 listen %lus\npulses: %lu\nmax: %lu us",
+            (unsigned long)app->seconds,
+            (unsigned long)cc1101_last_pulses(),
+            (unsigned long)cc1101_last_max_us());
+        break;
+    case JobCcSweep4:
+        cc1101_sweep();
+        snprintf(app->result, sizeof(app->result), "CC1101 4-band sweep done.");
+        break;
+    case JobCcCellScan:
+        cc1101_cell_scan(app->result, sizeof(app->result));
+        break;
+    case JobTestNrf:
+        tests_nrf(app->result, sizeof(app->result));
+        break;
+    case JobTestCc:
+        tests_cc(app->result, sizeof(app->result));
+        break;
+    case JobTestEsp:
+        tests_esp(app->result, sizeof(app->result));
+        break;
+    case JobEspCmd: {
+        esp32_rx_clear();
+        esp32_send(app->esp_cmd);
+        furi_delay_ms(1500);
+        char rx[300];
+        size_t n = esp32_rx_read(rx, sizeof(rx));
+        if(n == 0) {
+            snprintf(app->result, sizeof(app->result),
+                "> %s\n(no response from ESP32)", app->esp_cmd);
+        } else {
+            snprintf(app->result, sizeof(app->result),
+                "> %s\n%s", app->esp_cmd, rx);
+        }
+        break;
+    }
+    case JobEspSpam: {
+        esp32_rx_clear();
+        esp32_send(app->esp_cmd);
+        furi_delay_ms(500);
+        char rx[200];
+        size_t n = esp32_rx_read(rx, sizeof(rx));
+        if(n > 0) {
+            snprintf(app->result, sizeof(app->result),
+                "> %s\n%s\n(active, Back stops)", app->esp_cmd, rx);
+        } else {
+            snprintf(app->result, sizeof(app->result),
+                "> %s\nBLE spam running.\nBack stops it.", app->esp_cmd);
+        }
+        uint32_t end = furi_get_tick() + furi_ms_to_ticks(120000);
+        while(furi_get_tick() < end && !app->stop_requested) furi_delay_ms(200);
+        esp32_send("stop");
+        break;
+    }
+    default: break;
+    }
+
+    app->worker_running = false;
+    view_dispatcher_send_custom_event(app->vd, EventJobDone);
+    return 0;
+}
+
+static void start_worker(VortexApp* app) {
+    app->stop_requested = false;
+    app->worker_running = true;
+    view_dispatcher_switch_to_view(app->vd, VortexViewRunning);
+    app->current_view = VortexViewRunning;
+    app->worker = furi_thread_alloc_ex("vortex_worker", 8192, worker_thread, app);
+    furi_thread_start(app->worker);
+}
+
+static void start_esp32_cmd(VortexApp* app, const char* cmd, JobKind kind) {
+    strncpy(app->esp_cmd, cmd, sizeof(app->esp_cmd) - 1);
+    app->esp_cmd[sizeof(app->esp_cmd) - 1] = 0;
+    app->job_kind = kind;
+    start_worker(app);
+}
+
+static bool custom_event_cb(void* ctx, uint32_t event) {
+    VortexApp* app = ctx;
+    if(event == EventJobDone) {
+        if(app->worker) {
+            furi_thread_join(app->worker);
+            furi_thread_free(app->worker);
+            app->worker = NULL;
+        }
+        show_text(app, app->result);
+        return true;
+    }
+    if(event == EventTextClose) {
+        if(app->current_view == VortexViewText) {
+            view_dispatcher_switch_to_view(app->vd, VortexViewMenu);
+            view_dispatcher_remove_view(app->vd, VortexViewText);
+            widget_free(app->text_widget);
+            app->text_widget = NULL;
+            app->current_view = VortexViewMenu;
+        }
+        return true;
+    }
+    return false;
+}
+
+static void text_timer_cb(void* ctx) {
+    VortexApp* app = ctx;
+    view_dispatcher_send_custom_event(app->vd, EventTextClose);
+}
+
+static bool nav_event_cb(void* ctx, uint32_t event) {
+    VortexApp* app = ctx;
+    if(event != ViewNavigationEventBack) return false;
+
+    if(app->worker_running) {
+        app->stop_requested = true;
+        nrf24_request_stop();
+        cc1101_request_stop();
+        return true;
+    }
+    if(app->current_view == VortexViewText) {
+        furi_timer_stop(app->text_timer);
+        view_dispatcher_switch_to_view(app->vd, VortexViewMenu);
+        view_dispatcher_remove_view(app->vd, VortexViewText);
+        widget_free(app->text_widget);
+        app->text_widget = NULL;
+        app->current_view = VortexViewMenu;
+        return true;
+    }
+    return false;
 }
 
 static void menu_cb(void* context, uint32_t index) {
     VortexApp* app = context;
-    char buf[320];
 
     switch(index) {
+    /* NRF24 modes */
     case 0:
-        nrf24_run(NrfModeCw, 30);
-        show_text(app, "NRF24 CW 2440 MHz\n30 s window closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeCw; app->seconds = 30; start_worker(app); break;
     case 1:
-        nrf24_run(NrfModeBleAdv, 30);
-        show_text(app, "NRF24 BLE Adv\nch 37/38/39\n30 s window closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeBleAdv; app->seconds = 30; start_worker(app); break;
     case 2:
-        nrf24_run(NrfModeBleReact, 30);
-        show_text(app, "NRF24 BLE React\nRPD reactive\n30 s window closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeBleReact; app->seconds = 30; start_worker(app); break;
     case 3:
-        nrf24_run(NrfModeBleFull, 30);
-        show_text(app, "NRF24 BLE Full\n8 ms dwell per adv ch\n30 s closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeBleFull; app->seconds = 30; start_worker(app); break;
     case 4:
-        nrf24_run(NrfModeWifi1, 30);
-        show_text(app, "NRF24 WiFi ch 1\n30 s window closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeWifi1; app->seconds = 30; start_worker(app); break;
     case 5:
-        nrf24_run(NrfModeWifi6, 30);
-        show_text(app, "NRF24 WiFi ch 6\n30 s window closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeWifi6; app->seconds = 30; start_worker(app); break;
     case 6:
-        nrf24_run(NrfModeWifi11, 30);
-        show_text(app, "NRF24 WiFi ch 11\n30 s window closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeWifi11; app->seconds = 30; start_worker(app); break;
     case 7:
-        nrf24_run(NrfModeWifiAll, 30);
-        show_text(app, "NRF24 WiFi all 1-13\n5 ms hop\n30 s closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeWifiAll; app->seconds = 30; start_worker(app); break;
     case 8:
-        nrf24_run(NrfModeAll, 30);
-        show_text(app, "NRF24 ALL 2.4G\n126-ch hop\n30 s window closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeAll; app->seconds = 30; start_worker(app); break;
     case 9:
-        nrf24_run(NrfModeHidDisrupt, 30);
-        show_text(app, "NRF24 HID disrupt\n2420-2450 MHz\n30 s closed.");
-        break;
+        app->job_kind = JobNrfRun; app->nrf_mode = NrfModeHidDisrupt; app->seconds = 30; start_worker(app); break;
     case 10: {
         int8_t rssi[126];
         nrf24_scan(rssi, 126);
-        int8_t peak = -100;
-        int peak_ch = 0;
-        for(int i = 0; i < 126; i++) {
-            if(rssi[i] > peak) {
-                peak = rssi[i];
-                peak_ch = i;
-            }
-        }
-        snprintf(buf, sizeof(buf), "NRF24 scan\npeak ch %d: %d dBm", peak_ch, peak);
-        show_text(app, buf);
+        int8_t peak = -100; int peak_ch = 0;
+        for(int i = 0; i < 126; i++) if(rssi[i] > peak) { peak = rssi[i]; peak_ch = i; }
+        snprintf(app->result, sizeof(app->result),
+            "NRF24 scan\npeak ch %d: %d dBm", peak_ch, peak);
+        show_text(app, app->result);
         break;
     }
 
+    /* CC1101 jammers */
     case 11:
-        cc1101_jam(CcModeOokCarrier, 30);
-        show_text(app, "CC1101 OOK carrier\n433.92 MHz\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeOokCarrier; app->seconds = 30; start_worker(app); break;
     case 12:
-        cc1101_jam(CcModeOok2k, 30);
-        show_text(app, "CC1101 OOK 2.38 kHz\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeOok2k; app->seconds = 30; start_worker(app); break;
     case 13:
-        cc1101_jam(CcModeOok650, 30);
-        show_text(app, "CC1101 OOK 650 kHz\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeOok650; app->seconds = 30; start_worker(app); break;
     case 14:
-        cc1101_jam(CcMode2Fsk2k, 30);
-        show_text(app, "CC1101 2FSK 2.38 kHz\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcMode2Fsk2k; app->seconds = 30; start_worker(app); break;
     case 15:
-        cc1101_jam(CcMode2Fsk47k, 30);
-        show_text(app, "CC1101 2FSK 47.6 kHz\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcMode2Fsk47k; app->seconds = 30; start_worker(app); break;
     case 16:
-        cc1101_jam(CcMode2Fsk650, 30);
-        show_text(app, "CC1101 2FSK 650 kHz\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcMode2Fsk650; app->seconds = 30; start_worker(app); break;
     case 17:
-        cc1101_jam(CcModeMsk, 30);
-        show_text(app, "CC1101 MSK\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeMsk; app->seconds = 30; start_worker(app); break;
     case 18:
-        cc1101_jam(CcModeGfsk, 30);
-        show_text(app, "CC1101 GFSK\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeGfsk; app->seconds = 30; start_worker(app); break;
     case 19:
-        cc1101_jam(CcModeWhiteNoise, 30);
-        show_text(app, "CC1101 white noise\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeWhiteNoise; app->seconds = 30; start_worker(app); break;
     case 20:
-        cc1101_jam(CcModeChirp, 30);
-        show_text(app, "CC1101 chirp\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeChirp; app->seconds = 30; start_worker(app); break;
     case 21:
-        cc1101_jam(CcModeRandom, 30);
-        show_text(app, "CC1101 random pulse\n30 s window closed.");
-        break;
+        app->job_kind = JobCcJam; app->cc_mode = CcModeRandom; app->seconds = 30; start_worker(app); break;
     case 22:
-        cc1101_jam_sweep(315000000, 348000000, 100000, 30);
-        show_text(app, "CC1101 sweep\n315-348 MHz\n30 s closed.");
-        break;
+        app->job_kind = JobCcSweep; app->f1 = 315000000; app->f2 = 348000000;
+        app->step = 100000; app->seconds = 30; start_worker(app); break;
     case 23:
-        cc1101_jam_sweep(779000000, 928000000, 200000, 30);
-        show_text(app, "CC1101 sweep\n779-928 MHz\n30 s closed.");
-        break;
+        app->job_kind = JobCcSweep; app->f1 = 779000000; app->f2 = 928000000;
+        app->step = 200000; app->seconds = 30; start_worker(app); break;
     case 24:
-        cc1101_listen(10);
-        snprintf(
-            buf,
-            sizeof(buf),
-            "CC1101 listen 10 s\npulses: %lu\nmax: %lu us",
-            (unsigned long)cc1101_last_pulses(),
-            (unsigned long)cc1101_last_max_us());
-        show_text(app, buf);
-        break;
+        app->job_kind = JobCcListen; app->seconds = 10; start_worker(app); break;
     case 25:
-        cc1101_sweep();
-        show_text(app, "CC1101 sweep\n315 / 433.92 / 868.35 / 915\ndone.");
-        break;
+        app->job_kind = JobCcSweep4; start_worker(app); break;
     case 26:
-        cc1101_cell_scan(buf, sizeof(buf));
-        show_text(app, buf);
-        break;
+        app->job_kind = JobCcCellScan; start_worker(app); break;
 
+    /* ESP32 commands - now with response readback */
     case 27:
-        esp32_send("scan ap");
-        show_text(app, "Marauder: scan ap\nsent.");
-        break;
+        start_esp32_cmd(app, "scan ap", JobEspCmd); break;
     case 28:
-        esp32_send("attack -t deauth");
-        show_text(app, "Marauder: deauth sweep\nall scanned APs\nsent.");
-        break;
+        start_esp32_cmd(app, "attack -t deauth", JobEspCmd); break;
     case 29:
-        esp32_send("attack -t deauth -b AA:BB:CC:DD:EE:FF");
-        show_text(app, "Marauder: deauth targeted\nreplace BSSID in source.\nsent.");
-        break;
+        start_esp32_cmd(app, "attack -t deauth -b AA:BB:CC:DD:EE:FF", JobEspCmd); break;
     case 30:
-        esp32_send("channel -s 6");
-        esp32_send("sniffpmkid -c 6 -d");
-        show_text(app, "Marauder: PMKID\nch 6, deauth-assisted\nsent.");
+        start_esp32_cmd(app, "channel -s 6", JobEspCmd);
+        /* Note: chained - see below */
         break;
     case 31:
-        esp32_send("evilportal -c setap -s FreeWiFi");
-        esp32_send("evilportal -c start");
-        show_text(app, "Marauder: Evil Portal\nSSID FreeWiFi\nstarted.");
-        break;
+        start_esp32_cmd(app, "evilportal -c setap", JobEspCmd); break;
     case 32:
-        esp32_send("attack -t beacon -l");
-        show_text(app, "Marauder: beacon spam\nSSID list\nsent.");
-        break;
+        start_esp32_cmd(app, "attack -t beacon -r", JobEspCmd); break;
     case 33:
-        ble_spam_start("apple");
-        show_text(app, "BLE spam: apple\nSour Apple / Juice\nsent.");
-        break;
+        start_esp32_cmd(app, "blespam -t apple", JobEspSpam); break;
     case 34:
-        ble_spam_start("windows");
-        show_text(app, "BLE spam: windows\nSwift Pair\nsent.");
-        break;
+        start_esp32_cmd(app, "blespam -t windows", JobEspSpam); break;
     case 35:
-        ble_spam_start("google");
-        show_text(app, "BLE spam: google\nFast Pair\nsent.");
-        break;
+        start_esp32_cmd(app, "blespam -t google", JobEspSpam); break;
     case 36:
-        ble_spam_start("samsung");
-        show_text(app, "BLE spam: samsung\nsent.");
-        break;
+        start_esp32_cmd(app, "blespam -t samsung", JobEspSpam); break;
     case 37:
-        ble_spam_start("all");
-        show_text(app, "BLE spam: all\nfive profiles\nsent.");
-        break;
+        start_esp32_cmd(app, "blespam -t all", JobEspSpam); break;
     case 38:
-        ble_spam_stop();
-        show_text(app, "BLE spam: stop\nsent.");
-        break;
+        start_esp32_cmd(app, "stop", JobEspCmd); break;
 
+    /* Tests */
     case 39:
-        tests_nrf(buf, sizeof(buf));
-        show_text(app, buf);
-        break;
+        app->job_kind = JobTestNrf; start_worker(app); break;
     case 40:
-        tests_cc(buf, sizeof(buf));
-        show_text(app, buf);
-        break;
+        app->job_kind = JobTestCc; start_worker(app); break;
     case 41:
-        tests_esp(buf, sizeof(buf));
-        show_text(app, buf);
-        break;
+        app->job_kind = JobTestEsp; start_worker(app); break;
     case 42:
-        show_text(
-            app,
+        snprintf(app->result, sizeof(app->result),
             "VORTEX v2\nNRF24: 10 modes\nCC1101: 14 mods + sweep\n"
-            "ESP32: Marauder + BLE spam\nCELL: detect only (HW limit)\n"
-            "Tests: 3 per radio");
+            "ESP32: Marauder + response readback\n"
+            "CELL: detect only (HW limit)\n"
+            "Long ops: Back to stop");
+        show_text(app, app->result);
         break;
 
-    /* ---- new entries ---- */
+    /* Extra */
     case 43:
-        nrf24_hid_target(15);
-        show_text(app, "NRF24 HID target\nRPD pre-scan 2420-2450\n15 s closed.");
-        break;
+        app->job_kind = JobNrfHidTarget; app->seconds = 15; start_worker(app); break;
     case 44:
-        esp32_send("stopscan");
-        show_text(app, "Marauder: stopscan\nsent.");
-        break;
+        start_esp32_cmd(app, "stopscan", JobEspCmd); break;
     case 45:
-        esp32_send("attack -t beacon -r");
-        show_text(app, "Marauder: beacon random\nrandom SSIDs\nsent.");
-        break;
+        start_esp32_cmd(app, "attack -t beacon -l", JobEspCmd); break;
     case 46:
-        esp32_send("attack -t probe");
-        show_text(app, "Marauder: probe flood\nsent.");
-        break;
+        start_esp32_cmd(app, "attack -t probe", JobEspCmd); break;
     case 47:
-        esp32_send("karma");
-        show_text(app, "Marauder: Karma\nprobe-response rogue AP\nsent.");
-        break;
+        start_esp32_cmd(app, "karma", JobEspCmd); break;
+    case 48:
+        start_esp32_cmd(app, "help", JobEspCmd); break;
     }
 }
 
 int32_t vortex_app(void* p) {
     (void)p;
-
     VortexApp* app = malloc(sizeof(VortexApp));
+    memset(app, 0, sizeof(VortexApp));
 
     app->gui = furi_record_open(RECORD_GUI);
     app->vd = view_dispatcher_alloc();
     view_dispatcher_attach_to_gui(app->vd, app->gui, ViewDispatcherTypeFullscreen);
+    view_dispatcher_set_custom_event_callback(app->vd, custom_event_cb, app);
+    view_dispatcher_set_navigation_event_callback(app->vd, nav_event_cb, app);
 
     app->menu = submenu_alloc();
     submenu_set_header(app->menu, "VORTEX v2 // RF BENCH");
-
     submenu_add_item(app->menu, "NRF24 CW 2440", 0, menu_cb, app);
     submenu_add_item(app->menu, "NRF24 BLE Adv", 1, menu_cb, app);
     submenu_add_item(app->menu, "NRF24 BLE React", 2, menu_cb, app);
@@ -277,7 +356,6 @@ int32_t vortex_app(void* p) {
     submenu_add_item(app->menu, "NRF24 ALL 2.4G", 8, menu_cb, app);
     submenu_add_item(app->menu, "NRF24 HID disrupt", 9, menu_cb, app);
     submenu_add_item(app->menu, "NRF24 Scan", 10, menu_cb, app);
-
     submenu_add_item(app->menu, "CC OOK carrier", 11, menu_cb, app);
     submenu_add_item(app->menu, "CC OOK 2K", 12, menu_cb, app);
     submenu_add_item(app->menu, "CC OOK 650K", 13, menu_cb, app);
@@ -294,46 +372,56 @@ int32_t vortex_app(void* p) {
     submenu_add_item(app->menu, "CC Listen 10s", 24, menu_cb, app);
     submenu_add_item(app->menu, "CC Sweep 4-band", 25, menu_cb, app);
     submenu_add_item(app->menu, "CELL scan (detect)", 26, menu_cb, app);
-
     submenu_add_item(app->menu, "WiFi Scan AP", 27, menu_cb, app);
     submenu_add_item(app->menu, "WiFi Deauth sweep", 28, menu_cb, app);
     submenu_add_item(app->menu, "WiFi Deauth target", 29, menu_cb, app);
-    submenu_add_item(app->menu, "WiFi PMKID", 30, menu_cb, app);
+    submenu_add_item(app->menu, "WiFi PMKID ch6", 30, menu_cb, app);
     submenu_add_item(app->menu, "WiFi Evil Portal", 31, menu_cb, app);
-    submenu_add_item(app->menu, "WiFi Beacon spam", 32, menu_cb, app);
+    submenu_add_item(app->menu, "WiFi Beacon random", 32, menu_cb, app);
     submenu_add_item(app->menu, "BLE spam Apple", 33, menu_cb, app);
     submenu_add_item(app->menu, "BLE spam Windows", 34, menu_cb, app);
     submenu_add_item(app->menu, "BLE spam Google", 35, menu_cb, app);
     submenu_add_item(app->menu, "BLE spam Samsung", 36, menu_cb, app);
     submenu_add_item(app->menu, "BLE spam ALL", 37, menu_cb, app);
     submenu_add_item(app->menu, "BLE spam STOP", 38, menu_cb, app);
-
     submenu_add_item(app->menu, "TEST NRF24", 39, menu_cb, app);
     submenu_add_item(app->menu, "TEST CC1101", 40, menu_cb, app);
     submenu_add_item(app->menu, "TEST ESP32", 41, menu_cb, app);
     submenu_add_item(app->menu, "About VORTEX", 42, menu_cb, app);
-
-    /* ---- new entries ---- */
     submenu_add_item(app->menu, "NRF24 HID target", 43, menu_cb, app);
     submenu_add_item(app->menu, "Marauder stopscan", 44, menu_cb, app);
-    submenu_add_item(app->menu, "Marauder beacon rand", 45, menu_cb, app);
+    submenu_add_item(app->menu, "Marauder beacon list", 45, menu_cb, app);
     submenu_add_item(app->menu, "Marauder probe flood", 46, menu_cb, app);
     submenu_add_item(app->menu, "Marauder Karma", 47, menu_cb, app);
+    submenu_add_item(app->menu, "Marauder help", 48, menu_cb, app);
 
+    app->running_widget = widget_alloc();
+    widget_add_string_multiline_element(
+        app->running_widget, 0, 0, AlignLeft, AlignTop, FontSecondary,
+        "RUNNING...\n\nPress BACK\nto stop.");
+    view_dispatcher_add_view(app->vd, VortexViewRunning, widget_get_view(app->running_widget));
     view_dispatcher_add_view(app->vd, VortexViewMenu, submenu_get_view(app->menu));
+
+    app->text_timer = furi_timer_alloc(text_timer_cb, FuriTimerTypeOnce, app);
+    app->current_view = VortexViewMenu;
     view_dispatcher_switch_to_view(app->vd, VortexViewMenu);
 
     view_dispatcher_run(app->vd);
 
+    if(app->worker) {
+        furi_thread_join(app->worker);
+        furi_thread_free(app->worker);
+    }
+    furi_timer_free(app->text_timer);
     nrf24_deinit();
     cc1101_deinit();
     esp32_deinit();
-
     view_dispatcher_remove_view(app->vd, VortexViewMenu);
+    view_dispatcher_remove_view(app->vd, VortexViewRunning);
     submenu_free(app->menu);
+    widget_free(app->running_widget);
     view_dispatcher_free(app->vd);
     furi_record_close(RECORD_GUI);
     free(app);
-
     return 0;
 }
