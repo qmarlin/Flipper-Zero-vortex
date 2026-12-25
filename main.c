@@ -226,3 +226,14 @@ case 28:
     ble_spam_stop();
     show_text(app, "BLE spam: stop\nsent.");
     break;
+
+case 29: {
+    /* Replace with the BSSID from your scan */
+    esp32_send("attack -t deauth -b AA:BB:CC:DD:EE:FF");
+    show_text(app, "Deauth targeted\nsent to ESP32.\nPMF networks ignore this.");
+    break;
+}
+case 30:
+    esp32_send("attack -t deauth");
+    show_text(app, "Deauth sweep\nall scanned APs\nsent to ESP32.");
+    break;
