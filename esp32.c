@@ -1,12 +1,23 @@
 #include "vortex.h"
 
 static FuriHalSerialHandle* serial = NULL;
+static char rx_buf[512];
+static size_t rx_len = 0;
+
+static void rx_cb(FuriHalSerialHandle* handle, FuriHalSerialRxEvent event, void* context) {
+    (void)context;
+    if(event == FuriHalSerialRxEventData) {
+        uint8_t b = furi_hal_serial_rx(handle);
+        if(rx_len < sizeof(rx_buf) - 1) rx_buf[rx_len++] = (char)b;
+    }
+}
 
 void esp32_init(void) {
     if(serial) return;
     serial = furi_hal_serial_control_acquire(VORTEX_UART_CH);
     furi_check(serial);
     furi_hal_serial_init(serial, VORTEX_UART_BAUD);
+    furi_hal_serial_set_callback(serial, rx_cb, NULL);
 }
 
 void esp32_deinit(void) {
@@ -27,4 +38,13 @@ bool esp32_link_test(void) {
     esp32_send("help");
     furi_delay_ms(400);
     return serial != NULL;
+}
+
+void esp32_rx_clear(void) { rx_len = 0; }
+
+size_t esp32_rx_read(char* out, size_t max) {
+    size_t n = rx_len < (max - 1) ? rx_len : (max - 1);
+    memcpy(out, rx_buf, n);
+    out[n] = 0;
+    return n;
 }
