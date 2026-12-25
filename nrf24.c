@@ -7,9 +7,7 @@
 #define NRF_REG_SETUP_RETR  0x04
 #define NRF_REG_RF_CH       0x05
 #define NRF_REG_RF_SETUP    0x06
-#define NRF_REG_STATUS      0x07
 #define NRF_REG_RPD         0x09
-#define NRF_REG_RX_ADDR_P0  0x0A
 #define NRF_REG_DYNPD       0x1C
 #define NRF_REG_FEATURE     0x1D
 
@@ -29,7 +27,6 @@ static uint8_t nrf_read_reg(uint8_t reg) {
     furi_hal_spi_bus_trx(&furi_hal_spi_bus_handle_external, tx, rx, 2, 100);
     furi_hal_gpio_write(NRF24_CSN_PIN, true);
     furi_hal_spi_release(&furi_hal_spi_bus_handle_external);
-
     return rx[1];
 }
 
@@ -55,18 +52,18 @@ static void nrf_cmd(uint8_t cmd) {
     furi_hal_spi_release(&furi_hal_spi_bus_handle_external);
 }
 
-static void nrf_set_channel(uint8_t channel) {
-    nrf_write_reg(NRF_REG_RF_CH, channel & 0x7F);
+static void nrf_set_channel(uint8_t ch) {
+    nrf_write_reg(NRF_REG_RF_CH, ch & 0x7F);
 }
 
 static void nrf_set_tx(void) {
-    nrf_write_reg(NRF_REG_CONFIG, 0x0E); /* PWR_UP, PRIM_TX, CRC */
+    nrf_write_reg(NRF_REG_CONFIG, 0x0E);
     furi_hal_gpio_write(NRF24_CE_PIN, true);
     furi_delay_us(20);
 }
 
 static void nrf_set_rx(void) {
-    nrf_write_reg(NRF_REG_CONFIG, 0x0F); /* PWR_UP, PRIM_RX, CRC */
+    nrf_write_reg(NRF_REG_CONFIG, 0x0F);
     furi_hal_gpio_write(NRF24_CE_PIN, true);
     furi_delay_us(130);
 }
@@ -74,7 +71,7 @@ static void nrf_set_rx(void) {
 void nrf24_init(void) {
     if(nrf_inited) return;
 
-    furi_hal_power_enable_otg(); /* 5V for PA+LNA */
+    furi_hal_power_enable_otg(); /* 5 V for PA+LNA */
     furi_hal_gpio_init_simple(NRF24_CE_PIN, GpioModeOutputPushPull);
     furi_hal_gpio_init_simple(NRF24_CSN_PIN, GpioModeOutputPushPull);
     furi_hal_gpio_write(NRF24_CE_PIN, false);
@@ -107,12 +104,10 @@ bool nrf24_present(void) {
     return nrf_read_reg(NRF_REG_SETUP_AW) == 0x03;
 }
 
-void nrf24_carrier(uint8_t channel) {
+void nrf24_carrier(uint8_t ch) {
     if(!nrf_inited) nrf24_init();
-
-    nrf_set_channel(channel);
-    /* CONT_WAVE + PLL_LOCK, 0 dBm, 1 Mbps */
-    nrf_write_reg(NRF_REG_RF_SETUP, 0x96);
+    nrf_set_channel(ch);
+    nrf_write_reg(NRF_REG_RF_SETUP, 0x96); /* CONT_WAVE + PLL_LOCK, 0 dBm */
     nrf_set_tx();
 }
 
@@ -122,24 +117,19 @@ void nrf24_stop(void) {
     nrf_write_reg(NRF_REG_CONFIG, 0x0C);
 }
 
-void nrf24_ble_react_run(uint32_t seconds) {
-    if(!nrf_inited) nrf24_init();
-
-    const uint8_t channels[3] = {2, 26, 80}; /* 2402, 2426, 2480 MHz */
+static void nrf_ble_react_run(uint32_t seconds) {
+    const uint8_t ch[3] = {2, 26, 80};
     uint32_t end = furi_get_tick() + furi_ms_to_ticks(seconds * 1000);
-
     nrf_set_rx();
     while(furi_get_tick() < end) {
         for(size_t i = 0; i < 3; i++) {
-            nrf_set_channel(channels[i]);
+            nrf_set_channel(ch[i]);
             nrf_set_rx();
-
-            /* RPD: 1 when signal above approx -64 dBm */
             if(nrf_read_reg(NRF_REG_RPD) & 0x01) {
                 nrf_write_reg(NRF_REG_RF_SETUP, 0x96);
                 nrf_set_tx();
                 furi_delay_ms(35);
-                nrf_stop();
+                nrf24_stop();
                 nrf_set_rx();
             }
         }
@@ -149,12 +139,12 @@ void nrf24_ble_react_run(uint32_t seconds) {
 
 void nrf24_run(NrfMode mode, uint32_t seconds) {
     if(!nrf_inited) nrf24_init();
-
     uint32_t end = furi_get_tick() + furi_ms_to_ticks(seconds * 1000);
 
     switch(mode) {
     case NrfModeCw:
-        nrf24_carrier(40); /* 2440 MHz */
+        nrf24_carrier(40);
+        while(furi_get_tick() < end) furi_delay_ms(10);
         break;
     case NrfModeBleAdv: {
         const uint8_t ch[3] = {2, 26, 80};
@@ -166,17 +156,38 @@ void nrf24_run(NrfMode mode, uint32_t seconds) {
         break;
     }
     case NrfModeBleReact:
-        nrf24_ble_react_run(seconds);
+        nrf_ble_react_run(seconds);
         return;
+    case NrfModeBleFull: {
+        const uint8_t ch[3] = {2, 26, 80};
+        size_t i = 0;
+        while(furi_get_tick() < end) {
+            nrf24_carrier(ch[i++ % 3]);
+            furi_delay_ms(8);
+        }
+        break;
+    }
     case NrfModeWifi1:
-        nrf24_carrier(12); /* 2412 MHz */
+        nrf24_carrier(12);
+        while(furi_get_tick() < end) furi_delay_ms(10);
         break;
     case NrfModeWifi6:
-        nrf24_carrier(37); /* 2437 MHz */
+        nrf24_carrier(37);
+        while(furi_get_tick() < end) furi_delay_ms(10);
         break;
     case NrfModeWifi11:
-        nrf24_carrier(62); /* 2462 MHz */
+        nrf24_carrier(62);
+        while(furi_get_tick() < end) furi_delay_ms(10);
         break;
+    case NrfModeWifiAll: {
+        uint8_t ch = 0;
+        while(furi_get_tick() < end) {
+            nrf24_carrier(ch);
+            ch = (ch + 1) % 13;
+            furi_delay_ms(5);
+        }
+        break;
+    }
     case NrfModeAll: {
         uint8_t ch = 0;
         while(furi_get_tick() < end) {
@@ -186,58 +197,32 @@ void nrf24_run(NrfMode mode, uint32_t seconds) {
         }
         break;
     }
+    case NrfModeHidDisrupt:
+        /* 2.4 GHz proprietary HID dongles (keyboards, mice) sit mid-band.
+         * Slow hop across the middle third: 2420–2450 MHz -> ch 20–50. */
+        {
+            uint8_t ch = 20;
+            while(furi_get_tick() < end) {
+                nrf24_carrier(ch);
+                ch++;
+                if(ch > 50) ch = 20;
+                furi_delay_ms(4);
+            }
+        }
+        break;
     }
 
-    if(mode != NrfModeBleReact) {
-        while(furi_get_tick() < end) {
-            furi_delay_ms(10);
-        }
-    }
     nrf24_stop();
 }
 
 void nrf24_scan(int8_t* out, size_t n) {
     if(!nrf_inited) nrf24_init();
-
     size_t count = n < 126 ? n : 126;
     for(size_t ch = 0; ch < count; ch++) {
         nrf_set_channel((uint8_t)ch);
         nrf_set_rx();
         furi_delay_ms(1);
         out[ch] = (nrf_read_reg(NRF_REG_RPD) & 0x01) ? -64 : -92;
-    }
-    nrf24_stop();
-}
-
-/* nrf24.c addition */
-void nrf24_jam_ble_full(uint32_t seconds) {
-    if(!nrf_inited) nrf24_init();
-
-    /* Continuous carrier across the three BLE advertising channels,
-     * longer dwell than BLE Adv — swamps the advertising interval.
-     */
-    const uint8_t ch[3] = {2, 26, 80};
-    uint32_t end = furi_get_tick() + furi_ms_to_ticks(seconds * 1000);
-    size_t i = 0;
-
-    while(furi_get_tick() < end) {
-        nrf24_carrier(ch[i++ % 3]);
-        furi_delay_ms(8);
-    }
-    nrf24_stop();
-}
-
-void nrf24_jam_wifi_all(uint32_t seconds) {
-    if(!nrf_inited) nrf24_init();
-
-    /* 1-13 WiFi channels, 5 ms dwell each */
-    uint32_t end = furi_get_tick() + furi_ms_to_ticks(seconds * 1000);
-    uint8_t ch = 0;
-
-    while(furi_get_tick() < end) {
-        nrf24_carrier(ch);
-        ch = (ch + 1) % 13;
-        furi_delay_ms(5);
     }
     nrf24_stop();
 }
