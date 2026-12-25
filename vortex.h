@@ -10,8 +10,11 @@
 #include <gui/view_dispatcher.h>
 #include <gui/modules/submenu.h>
 #include <gui/modules/widget.h>
-#include <lib/subghz/devices/cc1101_ext.h>
 #include <toolbox/level_duration.h>
+
+/* External CC1101: device list + interconnect (current SDK path) */
+#include <lib/subghz/devices/devices.h>
+#include <applications/drivers/subghz/cc1101_ext/cc1101_ext_interconnect.h>
 
 /* AIO Board V1.4: NRF24 CSN on Flipper pin 4 (A4), CE on pin 6 (B2). */
 #define NRF24_CE_PIN  &gpio_ext_pb2
@@ -62,7 +65,8 @@ void nrf24_scan(int8_t* out, size_t n);
 void nrf24_hid_target(uint32_t seconds);
 void nrf24_jam_channel(uint8_t ch, uint32_t seconds);
 
-/* CC1101 */
+/* CC1101 (uses the low-level cc1101_ext API declared via
+ * the interconnect header's dependency chain) */
 bool cc1101_init(void);
 void cc1101_deinit(void);
 void cc1101_set_frequency(uint32_t hz);
