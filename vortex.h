@@ -13,9 +13,8 @@
 #include <lib/subghz/devices/cc1101_ext.h>
 #include <toolbox/level_duration.h>
 
-/* AIO Board V1.4: NRF24 CSN on Flipper pin 4 (A4), CE on pin 6.
- * If the silkscreen disagrees, change these two lines only. */
-#define NRF24_CE_PIN  &gpio_ext_pa6
+/* AIO Board V1.4: NRF24 CSN on Flipper pin 4 (A4), CE on pin 6 (B2). */
+#define NRF24_CE_PIN  &gpio_ext_pb2
 #define NRF24_CSN_PIN &gpio_ext_pa4
 
 #define VORTEX_UART_CH   (FuriHalSerialIdUsart)
@@ -60,6 +59,8 @@ void nrf24_carrier(uint8_t channel);
 void nrf24_stop(void);
 void nrf24_run(NrfMode mode, uint32_t seconds);
 void nrf24_scan(int8_t* out, size_t n);
+void nrf24_hid_target(uint32_t seconds);
+void nrf24_jam_channel(uint8_t ch, uint32_t seconds);
 
 /* CC1101 */
 bool cc1101_init(void);
