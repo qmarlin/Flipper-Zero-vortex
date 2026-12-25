@@ -197,19 +197,16 @@ void nrf24_run(NrfMode mode, uint32_t seconds) {
         }
         break;
     }
-    case NrfModeHidDisrupt:
-        /* 2.4 GHz proprietary HID dongles (keyboards, mice) sit mid-band.
-         * Slow hop across the middle third: 2420–2450 MHz -> ch 20–50. */
-        {
-            uint8_t ch = 20;
-            while(furi_get_tick() < end) {
-                nrf24_carrier(ch);
-                ch++;
-                if(ch > 50) ch = 20;
-                furi_delay_ms(4);
-            }
+    case NrfModeHidDisrupt: {
+        uint8_t ch = 20;
+        while(furi_get_tick() < end) {
+            nrf24_carrier(ch);
+            ch++;
+            if(ch > 50) ch = 20;
+            furi_delay_ms(4);
         }
         break;
+    }
     }
 
     nrf24_stop();
@@ -224,5 +221,36 @@ void nrf24_scan(int8_t* out, size_t n) {
         furi_delay_ms(1);
         out[ch] = (nrf_read_reg(NRF_REG_RPD) & 0x01) ? -64 : -92;
     }
+    nrf24_stop();
+}
+
+/* Targeted HID cut: pre-scan 2420–2450 MHz for RPD, park carrier
+ * on the strongest channel for a short window, then release. */
+void nrf24_hid_target(uint32_t seconds) {
+    if(!nrf_inited) nrf24_init();
+
+    uint8_t best_ch = 40;
+    int best_rssi = -100;
+
+    for(uint8_t ch = 20; ch <= 50; ch++) {
+        nrf_set_channel(ch);
+        nrf_set_rx();
+        furi_delay_ms(2);
+        if((nrf_read_reg(NRF_REG_RPD) & 0x01) && best_rssi < -64) {
+            best_rssi = -64;
+            best_ch = ch;
+        }
+    }
+
+    nrf24_carrier(best_ch);
+    furi_delay_ms(seconds * 1000);
+    nrf24_stop();
+}
+
+/* Arbitrary single-channel carrier, time-boxed. */
+void nrf24_jam_channel(uint8_t ch, uint32_t seconds) {
+    if(!nrf_inited) nrf24_init();
+    nrf24_carrier(ch);
+    furi_delay_ms(seconds * 1000);
     nrf24_stop();
 }
