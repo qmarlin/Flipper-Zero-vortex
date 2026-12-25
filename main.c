@@ -201,3 +201,28 @@ int32_t vortex_app(void* p) {
 
     return 0;
 }
+
+case 23:
+    ble_spam_start("blespam -apple");
+    show_text(app, "BLE spam: Apple\nSour Apple / Continuity\nsent to ESP32.");
+    break;
+case 24:
+    ble_spam_start("blespam -microsoft");
+    show_text(app, "BLE spam: Microsoft\nSwift Pair cards\nsent to ESP32.");
+    break;
+case 25:
+    ble_spam_start("blespam -google");
+    show_text(app, "BLE spam: Google\nFast Pair popups\nsent to ESP32.");
+    break;
+case 26:
+    ble_spam_start("blespam -samsung");
+    show_text(app, "BLE spam: Samsung\nsent to ESP32.");
+    break;
+case 27:
+    ble_spam_start("blespam -all");
+    show_text(app, "BLE spam: ALL variants\nsent to ESP32.");
+    break;
+case 28:
+    ble_spam_stop();
+    show_text(app, "BLE spam: stop\nsent.");
+    break;
