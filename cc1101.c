@@ -135,3 +135,54 @@ uint32_t cc1101_last_pulses(void) {
 uint32_t cc1101_last_max_us(void) {
     return cc_max_us;
 }
+
+/* cc1101.c addition */
+void cc1101_jam_mode(int mode, uint32_t seconds) {
+    if(!cc_inited && !cc1101_init()) return;
+
+    static const uint32_t dwell_us[14] = {
+        2000, 500, 210, 770, 400, 400,
+        300, 250, 180, 150, 120, 100, 80, 60
+    };
+
+    cc_mode = (CcMode)mode;
+    cc_running = true;
+    cc_phase = 0;
+
+    subghz_device_cc1101_ext_idle();
+    subghz_device_cc1101_ext_set_frequency(cc_freq);
+    subghz_device_cc1101_ext_load_patable(cc_patable);
+
+    if(!subghz_device_cc1101_ext_start_async_tx(cc_tx_cb, NULL)) {
+        cc_running = false;
+        return;
+    }
+
+    furi_delay_ms(seconds * 1000);
+
+    cc_running = false;
+    subghz_device_cc1101_ext_stop_async_tx();
+    subghz_device_cc1101_ext_idle();
+}
+
+void cc1101_jam_sweep_band(uint32_t start_hz, uint32_t end_hz,
+                           uint32_t step_hz, uint32_t seconds) {
+    if(!cc_inited && !cc1101_init()) return;
+
+    uint32_t end = furi_get_tick() + furi_ms_to_ticks(seconds * 1000);
+    uint32_t f = start_hz;
+
+    cc_running = true;
+    cc_mode = CcModeOokCarrier;
+
+    while(furi_get_tick() < end) {
+        cc_freq = subghz_device_cc1101_ext_set_frequency(f);
+        furi_delay_ms(50);
+        f += step_hz;
+        if(f > end_hz) f = start_hz;
+    }
+
+    cc_running = false;
+    subghz_device_cc1101_ext_stop_async_tx();
+    subghz_device_cc1101_ext_idle();
+}
