@@ -1,12 +1,12 @@
 #include "vortex.h"
 
-void ble_spam_start(const char* attack) {
-    /* Marauder CLI: blespam <attack>
-     * attacks: -apple, -google, -samsung, -microsoft, -all, -nameflood
-     * The command blocks until stopped; send on a worker or accept the
-     * app freezing the UI while the spam runs.
-     */
-    esp32_send(attack);
+/* Marauder 1.8.x / 1.21.x CLI:
+ *   blespam -t <apple|google|samsung|windows|flipper|all>
+ * The command runs until "stop" is sent or the ESP32 resets. */
+void ble_spam_start(const char* type) {
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "blespam -t %s", type);
+    esp32_send(cmd);
 }
 
 void ble_spam_stop(void) {
