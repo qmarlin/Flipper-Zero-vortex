@@ -10,13 +10,24 @@ static volatile uint32_t cc_pulses = 0;
 static volatile uint32_t cc_max_us = 0;
 static uint32_t cc_freq = 433920000;
 
-static const uint8_t cc_patable[8] = {0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0};
-
 static uint32_t cc_next_rand(void) {
     cc_rand ^= cc_rand << 13;
     cc_rand ^= cc_rand >> 17;
     cc_rand ^= cc_rand << 5;
     return cc_rand;
+}
+
+static FuriHalSubGhzPreset cc_preset_for(CcMode mode) {
+    switch(mode) {
+    case CcMode2Fsk2k:
+    case CcMode2Fsk47k:
+    case CcMode2Fsk650:
+    case CcModeMsk:
+    case CcModeGfsk:
+        return FuriHalSubGhzPreset2FSKDev238Async;
+    default:
+        return FuriHalSubGhzPresetOok650Async;
+    }
 }
 
 static LevelDuration cc_tx_cb(void* context) {
@@ -75,6 +86,12 @@ static void cc_rx_cb(bool level, uint32_t duration, void* context) {
     if(duration > cc_max_us) cc_max_us = duration;
 }
 
+static void cc_rx_dummy_cb(bool level, uint32_t duration, void* context) {
+    (void)level;
+    (void)duration;
+    (void)context;
+}
+
 bool cc1101_init(void) {
     if(cc_inited) return true;
 
@@ -86,9 +103,9 @@ bool cc1101_init(void) {
     }
 
     subghz_devices_begin(cc_device);
-    subghz_devices_idle(cc_device);
+    subghz_devices_load_preset(cc_device, FuriHalSubGhzPresetOok650Async, NULL);
     subghz_devices_set_frequency(cc_device, cc_freq);
-    subghz_devices_load_patable(cc_device, cc_patable);
+    subghz_devices_idle(cc_device);
 
     cc_inited = true;
     return true;
@@ -106,7 +123,8 @@ void cc1101_deinit(void) {
 
 void cc1101_set_frequency(uint32_t hz) {
     if(!cc_inited) cc1101_init();
-    cc_freq = subghz_devices_set_frequency(cc_device, hz);
+    subghz_devices_set_frequency(cc_device, hz);
+    cc_freq = hz;
 }
 
 void cc1101_jam(CcMode mode, uint32_t seconds) {
@@ -117,8 +135,8 @@ void cc1101_jam(CcMode mode, uint32_t seconds) {
     cc_phase = 0;
 
     subghz_devices_idle(cc_device);
+    subghz_devices_load_preset(cc_device, cc_preset_for(mode), NULL);
     subghz_devices_set_frequency(cc_device, cc_freq);
-    subghz_devices_load_patable(cc_device, cc_patable);
 
     if(!subghz_devices_start_async_tx(cc_device, cc_tx_cb, NULL)) {
         cc_running = false;
@@ -142,13 +160,17 @@ void cc1101_jam_sweep(uint32_t start_hz, uint32_t end_hz,
     cc_running = true;
     cc_mode = CcModeOokCarrier;
 
+    subghz_devices_idle(cc_device);
+    subghz_devices_load_preset(cc_device, FuriHalSubGhzPresetOok650Async, NULL);
+    subghz_devices_set_frequency(cc_device, f);
+
     if(!subghz_devices_start_async_tx(cc_device, cc_tx_cb, NULL)) {
         cc_running = false;
         return;
     }
 
     while(furi_get_tick() < end) {
-        cc_freq = subghz_devices_set_frequency(cc_device, f);
+        subghz_devices_set_frequency(cc_device, f);
         furi_delay_ms(50);
         f += step_hz;
         if(f > end_hz) f = start_hz;
@@ -165,6 +187,7 @@ void cc1101_listen(uint32_t seconds) {
     cc_pulses = 0;
     cc_max_us = 0;
     subghz_devices_idle(cc_device);
+    subghz_devices_load_preset(cc_device, FuriHalSubGhzPresetOok650Async, NULL);
     subghz_devices_set_frequency(cc_device, cc_freq);
     subghz_devices_start_async_rx(cc_device, cc_rx_cb, NULL);
 
@@ -180,12 +203,15 @@ void cc1101_sweep(void) {
         315000000, 433920000, 868350000, 915000000,
     };
 
+    subghz_devices_load_preset(cc_device, FuriHalSubGhzPresetOok650Async, NULL);
+
     for(size_t i = 0; i < 4; i++) {
         subghz_devices_idle(cc_device);
         subghz_devices_set_frequency(cc_device, freqs[i]);
-        subghz_devices_rx(cc_device);
+        subghz_devices_start_async_rx(cc_device, cc_rx_dummy_cb, NULL);
         furi_delay_ms(150);
         (void)subghz_devices_get_rssi(cc_device);
+        subghz_devices_stop_async_rx(cc_device);
     }
     subghz_devices_idle(cc_device);
 }
@@ -203,12 +229,15 @@ void cc1101_cell_scan(char* out, size_t out_size) {
     int best = -128;
     uint32_t best_f = 0;
 
+    subghz_devices_load_preset(cc_device, FuriHalSubGhzPresetOok650Async, NULL);
+
     for(size_t i = 0; i < 3; i++) {
         subghz_devices_idle(cc_device);
         subghz_devices_set_frequency(cc_device, cell_edges[i]);
-        subghz_devices_rx(cc_device);
+        subghz_devices_start_async_rx(cc_device, cc_rx_dummy_cb, NULL);
         furi_delay_ms(200);
         int rssi = subghz_devices_get_rssi(cc_device);
+        subghz_devices_stop_async_rx(cc_device);
         if(rssi > best) {
             best = rssi;
             best_f = cell_edges[i];
@@ -216,13 +245,15 @@ void cc1101_cell_scan(char* out, size_t out_size) {
     }
     subghz_devices_idle(cc_device);
 
+    unsigned long mhz = (unsigned long)(best_f / 1000000);
+    unsigned long khz = (unsigned long)((best_f % 1000000) / 1000);
+
     snprintf(
         out,
         out_size,
-        "CELL SCAN (detect only)\npeak %.3f MHz\nRSSI %d dBm\n"
+        "CELL SCAN (detect only)\npeak %lu.%03lu MHz\nRSSI %d dBm\n"
         "Jamming: hardware cannot\nreach cell bands.",
-        (double)((float)best_f / 1000000.0f),
-        best);
+        mhz, khz, best);
 }
 
 uint32_t cc1101_last_pulses(void) {
