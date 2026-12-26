@@ -44,6 +44,7 @@ void nrf24_scan(int8_t* out, size_t n);
 void nrf24_hid_target(uint32_t seconds);
 void nrf24_request_stop(void);
 void nrf24_clear_stop(void);
+void nrf24_dump_regs(char* out, size_t out_size);
 
 /* CC1101 */
 bool cc1101_init(void);
@@ -58,6 +59,8 @@ void cc1101_request_stop(void);
 void cc1101_clear_stop(void);
 uint32_t cc1101_last_pulses(void);
 uint32_t cc1101_last_max_us(void);
+void cc1101_dump_regs(char* out, size_t out_size);
+float cc1101_get_rssi(void);
 
 /* ESP32 */
 void esp32_init(void);
@@ -75,3 +78,7 @@ void ble_spam_stop(void);
 void tests_nrf(char* out, size_t out_size);
 void tests_cc(char* out, size_t out_size);
 void tests_esp(char* out, size_t out_size);
+
+/* WiFi helper */
+void wifi_scan_aps(char* out, size_t out_size);
+float rssi_to_distance(int rssi, int tx_power_dbm, float path_loss_exp);
