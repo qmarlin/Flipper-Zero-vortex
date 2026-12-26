@@ -1,7 +1,7 @@
 #include "vortex.h"
 
 static FuriHalSerialHandle* serial = NULL;
-static char rx_buf[1024];
+static char rx_buf[2048];
 static size_t rx_len = 0;
 
 static void rx_cb(FuriHalSerialHandle* handle, FuriHalSerialRxEvent event, void* context) {
