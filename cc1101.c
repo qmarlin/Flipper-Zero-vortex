@@ -95,6 +95,11 @@ void cc1101_set_frequency(uint32_t hz) {
     cc_freq = hz;
 }
 
+float cc1101_get_rssi(void) {
+    if(!cc_inited) return -127.0f;
+    return subghz_devices_get_rssi(cc_device);
+}
+
 void cc1101_jam(CcMode mode, uint32_t seconds) {
     if(!cc_inited && !cc1101_init()) return;
     cc_mode = mode;
@@ -192,6 +197,26 @@ void cc1101_cell_scan(char* out, size_t out_size) {
         "CELL SCAN (detect only)\npeak %lu.%03lu MHz\nRSSI %d dBm\n"
         "Jamming: hardware cannot\nreach cell bands.",
         mhz, khz, best);
+}
+
+void cc1101_dump_regs(char* out, size_t out_size) {
+    if(!cc_inited && !cc1101_init()) {
+        snprintf(out, out_size, "CC1101 not found.");
+        return;
+    }
+    float rssi = cc1101_get_rssi();
+    uint32_t freq = subghz_devices_set_frequency(cc_device, cc_freq);
+    unsigned long mhz = (unsigned long)(freq / 1000000);
+    unsigned long khz = (unsigned long)((freq % 1000000) / 1000);
+    snprintf(out, out_size,
+        "CC1101 REGISTERS\n"
+        "FREQ : %lu.%03lu MHz\n"
+        "RSSI : %.1f dBm\n"
+        "STATE: %s\n"
+        "SPI  : %s",
+        mhz, khz, (double)rssi,
+        cc_inited ? "IDLE" : "OFF",
+        cc_inited ? "OK" : "FAIL");
 }
 
 uint32_t cc1101_last_pulses(void) { return cc_pulses; }
