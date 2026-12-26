@@ -67,6 +67,7 @@ void esp32_init(void);
 void esp32_deinit(void);
 void esp32_send(const char* cmd);
 bool esp32_link_test(void);
+bool esp32_ping(void);
 void esp32_rx_clear(void);
 size_t esp32_rx_read(char* out, size_t max);
 
