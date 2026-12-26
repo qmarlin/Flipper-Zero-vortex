@@ -2,11 +2,6 @@
 
 void tests_nrf(char* out, size_t out_size) {
     bool presence = nrf24_present();
-    uint8_t aw = 0;
-    if(presence) {
-        /* re-read after init */
-        presence = true;
-    }
 
     nrf24_carrier(40);
     furi_delay_ms(250);
