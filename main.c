@@ -27,7 +27,7 @@ typedef struct {
     uint32_t seconds;
     uint32_t f1, f2, step;
     char esp_cmd[128];
-    char result[400];
+    char result[1024];
 } VortexApp;
 
 static void show_text(VortexApp* app, const char* text) {
@@ -100,10 +100,10 @@ static int32_t worker_thread(void* ctx) {
         size_t n = esp32_rx_read(rx, sizeof(rx));
         if(n == 0) {
             snprintf(app->result, sizeof(app->result),
-                "> %s\n(no response from ESP32)", app->esp_cmd);
+                "> %.120s\n(no response from ESP32)", app->esp_cmd);
         } else {
             snprintf(app->result, sizeof(app->result),
-                "> %s\n%s", app->esp_cmd, rx);
+                "> %.120s\n%.280s", app->esp_cmd, rx);
         }
         break;
     }
@@ -115,10 +115,10 @@ static int32_t worker_thread(void* ctx) {
         size_t n = esp32_rx_read(rx, sizeof(rx));
         if(n > 0) {
             snprintf(app->result, sizeof(app->result),
-                "> %s\n%s\n(active, Back stops)", app->esp_cmd, rx);
+                "> %.120s\n%.200s\n(active, Back stops)", app->esp_cmd, rx);
         } else {
             snprintf(app->result, sizeof(app->result),
-                "> %s\nBLE spam running.\nBack stops it.", app->esp_cmd);
+                "> %.120s\nBLE spam running.\nBack stops it.", app->esp_cmd);
         }
         uint32_t end = furi_get_tick() + furi_ms_to_ticks(120000);
         while(furi_get_tick() < end && !app->stop_requested) furi_delay_ms(200);
@@ -202,7 +202,6 @@ static bool nav_event_cb(void* ctx) {
         app->current_view = VortexViewMenu;
         return true;
     }
-    /* At menu: return false -> dispatcher default back = exit app */
     return false;
 }
 
@@ -210,7 +209,6 @@ static void menu_cb(void* context, uint32_t index) {
     VortexApp* app = context;
 
     switch(index) {
-    /* NRF24 modes */
     case 0:
         app->job_kind = JobNrfRun; app->nrf_mode = NrfModeCw; app->seconds = 30; start_worker(app); break;
     case 1:
@@ -242,7 +240,6 @@ static void menu_cb(void* context, uint32_t index) {
         break;
     }
 
-    /* CC1101 jammers */
     case 11:
         app->job_kind = JobCcJam; app->cc_mode = CcModeOokCarrier; app->seconds = 30; start_worker(app); break;
     case 12:
@@ -278,7 +275,6 @@ static void menu_cb(void* context, uint32_t index) {
     case 26:
         app->job_kind = JobCcCellScan; start_worker(app); break;
 
-    /* ESP32 commands */
     case 27:
         start_esp32_cmd(app, "scan ap", JobEspCmd); break;
     case 28:
@@ -304,7 +300,6 @@ static void menu_cb(void* context, uint32_t index) {
     case 38:
         start_esp32_cmd(app, "stop", JobEspCmd); break;
 
-    /* Tests */
     case 39:
         app->job_kind = JobTestNrf; start_worker(app); break;
     case 40:
@@ -320,7 +315,6 @@ static void menu_cb(void* context, uint32_t index) {
         show_text(app, app->result);
         break;
 
-    /* Extra */
     case 43:
         app->job_kind = JobNrfHidTarget; app->seconds = 15; start_worker(app); break;
     case 44:
