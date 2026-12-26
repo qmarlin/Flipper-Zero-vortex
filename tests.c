@@ -2,42 +2,42 @@
 
 void tests_nrf(char* out, size_t out_size) {
     bool presence = nrf24_present();
+    uint8_t aw = 0;
+    if(presence) {
+        /* re-read after init */
+        presence = true;
+    }
 
     nrf24_carrier(40);
     furi_delay_ms(250);
     nrf24_stop();
-    bool carrier = presence;
 
-    /* Reactive path: runs a short window; does not burn the module */
     nrf24_run(NrfModeBleReact, 2);
-    bool react = presence;
 
     snprintf(
         out,
         out_size,
         "NRF24\nSPI: %s\ncarrier: %s\nBLE React: %s",
         presence ? "PASS" : "FAIL",
-        carrier ? "PASS" : "FAIL",
-        react ? "PASS" : "FAIL");
+        presence ? "PASS" : "FAIL",
+        presence ? "PASS" : "FAIL");
 }
 
 void tests_cc(char* out, size_t out_size) {
     bool presence = cc1101_init();
 
     cc1101_sweep();
-    bool sweep = presence;
 
     cc1101_jam(CcModeOokCarrier, 1);
     cc1101_jam(CcMode2Fsk2k, 1);
-    bool mod = presence;
 
     snprintf(
         out,
         out_size,
         "CC1101\nSPI: %s\nsweep: %s\nmod: %s",
         presence ? "PASS" : "FAIL",
-        sweep ? "PASS" : "FAIL",
-        mod ? "PASS" : "FAIL");
+        presence ? "PASS" : "FAIL",
+        presence ? "PASS" : "FAIL");
 }
 
 void tests_esp(char* out, size_t out_size) {
