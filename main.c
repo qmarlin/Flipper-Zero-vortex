@@ -157,7 +157,13 @@ static bool custom_event_cb(void* ctx, uint32_t event) {
             furi_thread_free(app->worker);
             app->worker = NULL;
         }
-        show_text(app, app->result);
+        if(app->stop_requested) {
+            app->stop_requested = false;
+            view_dispatcher_switch_to_view(app->vd, VortexViewMenu);
+            app->current_view = VortexViewMenu;
+        } else {
+            show_text(app, app->result);
+        }
         return true;
     }
     if(event == EventTextClose) {
@@ -178,9 +184,8 @@ static void text_timer_cb(void* ctx) {
     view_dispatcher_send_custom_event(app->vd, EventTextClose);
 }
 
-static bool nav_event_cb(void* ctx, uint32_t event) {
+static bool nav_event_cb(void* ctx) {
     VortexApp* app = ctx;
-    if(event != ViewNavigationEventBack) return false;
 
     if(app->worker_running) {
         app->stop_requested = true;
@@ -197,6 +202,7 @@ static bool nav_event_cb(void* ctx, uint32_t event) {
         app->current_view = VortexViewMenu;
         return true;
     }
+    /* At menu: return false -> dispatcher default back = exit app */
     return false;
 }
 
@@ -272,7 +278,7 @@ static void menu_cb(void* context, uint32_t index) {
     case 26:
         app->job_kind = JobCcCellScan; start_worker(app); break;
 
-    /* ESP32 commands - now with response readback */
+    /* ESP32 commands */
     case 27:
         start_esp32_cmd(app, "scan ap", JobEspCmd); break;
     case 28:
@@ -280,9 +286,7 @@ static void menu_cb(void* context, uint32_t index) {
     case 29:
         start_esp32_cmd(app, "attack -t deauth -b AA:BB:CC:DD:EE:FF", JobEspCmd); break;
     case 30:
-        start_esp32_cmd(app, "channel -s 6", JobEspCmd);
-        /* Note: chained - see below */
-        break;
+        start_esp32_cmd(app, "sniffpmkid -c 6 -d", JobEspCmd); break;
     case 31:
         start_esp32_cmd(app, "evilportal -c setap", JobEspCmd); break;
     case 32:
@@ -340,8 +344,9 @@ int32_t vortex_app(void* p) {
     app->gui = furi_record_open(RECORD_GUI);
     app->vd = view_dispatcher_alloc();
     view_dispatcher_attach_to_gui(app->vd, app->gui, ViewDispatcherTypeFullscreen);
-    view_dispatcher_set_custom_event_callback(app->vd, custom_event_cb, app);
-    view_dispatcher_set_navigation_event_callback(app->vd, nav_event_cb, app);
+    view_dispatcher_set_event_callback_context(app->vd, app);
+    view_dispatcher_set_custom_event_callback(app->vd, custom_event_cb);
+    view_dispatcher_set_navigation_event_callback(app->vd, nav_event_cb);
 
     app->menu = submenu_alloc();
     submenu_set_header(app->menu, "VORTEX v2 // RF BENCH");
