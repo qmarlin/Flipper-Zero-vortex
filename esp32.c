@@ -41,6 +41,16 @@ bool esp32_link_test(void) {
     return serial != NULL;
 }
 
+/* Lightweight presence check — sends help, waits 300ms,
+ * returns true if any bytes came back. */
+bool esp32_ping(void) {
+    if(!serial) esp32_init();
+    esp32_rx_clear();
+    esp32_send("help");
+    furi_delay_ms(300);
+    return rx_len > 0;
+}
+
 void esp32_rx_clear(void) { rx_len = 0; }
 
 size_t esp32_rx_read(char* out, size_t max) {
