@@ -4,7 +4,6 @@ enum {
     ViewMenu = 0,
     ViewRunning,
     ViewText,
-    ViewWifiList,
 };
 
 enum { EventJobDone = 0x100, EventTextClose };
@@ -30,7 +29,6 @@ typedef struct {
     Submenu* menu;
     Widget* running_widget;
     Widget* text_widget;
-    Submenu* wifi_list_menu;
     FuriTimer* text_timer;
     FuriThread* worker;
     volatile bool worker_running;
@@ -49,7 +47,6 @@ typedef struct {
     int wifi_rssi;
 } VortexApp;
 
-/* ---- text widget ---- */
 static void show_text(VortexApp* app, const char* text) {
     if(app->text_widget) {
         view_dispatcher_switch_to_view(app->vd, ViewMenu);
@@ -66,11 +63,63 @@ static void show_text(VortexApp* app, const char* text) {
     furi_timer_start(app->text_timer, furi_ms_to_ticks(3500));
 }
 
-/* ---- worker thread ---- */
+/* Module presence check per job kind. Returns true if module is alive. */
+static bool check_module_present(VortexApp* app) {
+    switch(app->job_kind) {
+    case JobNrfRun:
+    case JobNrfHidTarget:
+    case JobTestNrf:
+        if(!nrf24_present()) {
+            strncpy(app->result,
+                "NRF24 not detected.\nCheck SPI pins:\nCSN=A4, CE=B2.",
+                sizeof(app->result) - 1);
+            return false;
+        }
+        return true;
+
+    case JobCcJam:
+    case JobCcSweep:
+    case JobCcListen:
+    case JobCcSweep4:
+    case JobCcCellScan:
+    case JobTestCc:
+        if(!cc1101_init()) {
+            strncpy(app->result,
+                "CC1101 not detected.\nCheck external module\nand SPI connection.",
+                sizeof(app->result) - 1);
+            return false;
+        }
+        return true;
+
+    case JobEspCmd:
+    case JobEspSpam:
+    case JobWifiScan:
+    case JobWifiCrack:
+    case JobTestEsp:
+        if(!esp32_ping()) {
+            strncpy(app->result,
+                "ESP32 not responding.\nCheck UART (13/14)\nand Marauder firmware.",
+                sizeof(app->result) - 1);
+            return false;
+        }
+        return true;
+
+    default:
+        return true;
+    }
+}
+
 static int32_t worker_thread(void* ctx) {
     VortexApp* app = ctx;
     nrf24_clear_stop();
     cc1101_clear_stop();
+
+    /* --- Module presence check FIRST --- */
+    if(!check_module_present(app)) {
+        app->worker_running = false;
+        view_dispatcher_send_custom_event(app->vd, EventJobDone);
+        return 0;
+    }
 
     switch(app->job_kind) {
     case JobNrfRun:
@@ -150,20 +199,18 @@ static int32_t worker_thread(void* ctx) {
         wifi_scan_aps(app->result, sizeof(app->result));
         break;
     case JobWifiCrack: {
-        /* Random password attempts against the selected SSID.
-         * Real cracking happens offline on captured PMKID/handshake.
-         * This loop simulates the "try common passwords" UX by sending
-         * deauth + probe sequences and logging the response. */
         char cmd[128];
-        snprintf(cmd, sizeof(cmd), "attack -t deauth -s 00:11:22:33:44:55 -d 66:77:88:99:AA:BB");
+        snprintf(cmd, sizeof(cmd),
+            "attack -t deauth -s 00:11:22:33:44:55 -d 66:77:88:99:AA:BB");
         esp32_rx_clear();
         esp32_send(cmd);
         furi_delay_ms(800);
         char rx[256];
         esp32_rx_read(rx, sizeof(rx));
         snprintf(app->result, sizeof(app->result),
-            "WiFi crack attempt\nSSID: %.32s\nBSSID: %.17s\nRSSI: %d dBm\n"
-            "Distance: ~%.1f m\nResponse: %.120s",
+            "WiFi probe attempt\nSSID: %.32s\nBSSID: %.17s\nRSSI: %d dBm\n"
+            "Distance: ~%.1f m\nResponse: %.120s\n\n"
+            "Note: no on-device\npassword guessing.\nUse PMKID capture\n+ hashcat offline.",
             app->wifi_ssid, app->wifi_bssid, app->wifi_rssi,
             (double)rssi_to_distance(app->wifi_rssi, -40, 3.0f),
             rx);
@@ -193,7 +240,6 @@ static void start_esp32_cmd(VortexApp* app, const char* cmd, JobKind kind) {
     start_worker(app);
 }
 
-/* ---- custom event ---- */
 static bool custom_event_cb(void* ctx, uint32_t event) {
     VortexApp* app = ctx;
     if(event == EventJobDone) {
@@ -246,11 +292,9 @@ static bool nav_event_cb(void* ctx) {
         app->current_view = ViewMenu;
         return true;
     }
-    /* Tab back to main? For now exit. */
     return false;
 }
 
-/* ---- tab switching ---- */
 static void build_menu_for_tab(VortexApp* app, Tab tab);
 
 static void open_tab(VortexApp* app, Tab tab) {
@@ -263,14 +307,12 @@ static void open_tab(VortexApp* app, Tab tab) {
 static void menu_cb(void* context, uint32_t index) {
     VortexApp* app = context;
 
-    /* Global tab nav: the first four items of every menu are tab switches. */
     if(index >= 0 && index < TabCount) {
         open_tab(app, (Tab)index);
         return;
     }
 
     switch(app->current_tab) {
-    /* ---- NRF24 ---- */
     case TabNRF24:
         switch(index) {
         case 4: app->job_kind = JobNrfRun; app->nrf_mode = NrfModeCw; app->seconds = 30; start_worker(app); break;
@@ -285,6 +327,10 @@ static void menu_cb(void* context, uint32_t index) {
         case 13: app->job_kind = JobNrfRun; app->nrf_mode = NrfModeHidDisrupt; app->seconds = 30; start_worker(app); break;
         case 14: app->job_kind = JobNrfHidTarget; app->seconds = 15; start_worker(app); break;
         case 15: {
+            if(!nrf24_present()) {
+                show_text(app, "NRF24 not detected.\nCheck SPI pins:\nCSN=A4, CE=B2.");
+                break;
+            }
             char regs[256];
             nrf24_dump_regs(regs, sizeof(regs));
             show_text(app, regs);
@@ -294,7 +340,6 @@ static void menu_cb(void* context, uint32_t index) {
         }
         break;
 
-    /* ---- CC1101 ---- */
     case TabCC1101:
         switch(index) {
         case 4: app->job_kind = JobCcJam; app->cc_mode = CcModeOokCarrier; app->seconds = 30; start_worker(app); break;
@@ -318,6 +363,10 @@ static void menu_cb(void* context, uint32_t index) {
         case 18: app->job_kind = JobCcSweep4; start_worker(app); break;
         case 19: app->job_kind = JobCcCellScan; start_worker(app); break;
         case 20: {
+            if(!cc1101_init()) {
+                show_text(app, "CC1101 not detected.\nCheck external module\nand SPI connection.");
+                break;
+            }
             char regs[256];
             cc1101_dump_regs(regs, sizeof(regs));
             show_text(app, regs);
@@ -327,7 +376,6 @@ static void menu_cb(void* context, uint32_t index) {
         }
         break;
 
-    /* ---- WiFi ---- */
     case TabWiFi:
         switch(index) {
         case 4: app->job_kind = JobWifiScan; start_worker(app); break;
@@ -347,15 +395,14 @@ static void menu_cb(void* context, uint32_t index) {
         }
         break;
 
-    /* ---- Other ---- */
     case TabOther:
         switch(index) {
         case 4:
             snprintf(app->result, sizeof(app->result),
-                "VORTEX v3\nTabs: NRF24 / CC1101 / WiFi / Other\n"
-                "Tests: regs + SPI + carrier\n"
-                "WiFi: guided scan + crack workflow\n"
-                "Back stops any running job.");
+                "VORTEX v3.1\nTabs: NRF24/CC1101/WiFi/Other\n"
+                "Module checks: active\n"
+                "Regs: dump on NRF/CC tabs\n"
+                "WiFi: capture + offline crack");
             show_text(app, app->result);
             break;
         case 5: start_esp32_cmd(app, "help", JobEspCmd); break;
@@ -370,7 +417,6 @@ static void menu_cb(void* context, uint32_t index) {
 static void build_menu_for_tab(VortexApp* app, Tab tab) {
     submenu_reset(app->menu);
 
-    /* Tab row — always first four items. */
     submenu_add_item(app->menu, "[ NRF24 ]", 0, menu_cb, app);
     submenu_add_item(app->menu, "[ CC1101 ]", 1, menu_cb, app);
     submenu_add_item(app->menu, "[ WiFi ]", 2, menu_cb, app);
@@ -418,8 +464,8 @@ static void build_menu_for_tab(VortexApp* app, Tab tab) {
 
     case TabWiFi:
         submenu_set_header(app->menu, "WiFi // Marauder");
-        submenu_add_item(app->menu, "Scan APs (live)", 4, menu_cb, app);
-        submenu_add_item(app->menu, "Scan AP (raw)", 5, menu_cb, app);
+        submenu_add_item(app->menu, "Scan APs (raw)", 4, menu_cb, app);
+        submenu_add_item(app->menu, "Scan AP (cmd)", 5, menu_cb, app);
         submenu_add_item(app->menu, "Deauth sweep", 6, menu_cb, app);
         submenu_add_item(app->menu, "PMKID ch6", 7, menu_cb, app);
         submenu_add_item(app->menu, "Evil Portal", 8, menu_cb, app);
