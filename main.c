@@ -1,11 +1,6 @@
 #include "vortex.h"
 
-enum {
-    ViewMenu = 0,
-    ViewRunning,
-    ViewText,
-};
-
+enum { ViewMenu = 0, ViewRunning, ViewText };
 enum { EventJobDone = 0x100, EventTextClose };
 
 typedef enum {
@@ -16,11 +11,7 @@ typedef enum {
 } JobKind;
 
 typedef enum {
-    TabNRF24 = 0,
-    TabCC1101,
-    TabWiFi,
-    TabOther,
-    TabCount,
+    TabNRF24 = 0, TabCC1101, TabWiFi, TabOther, TabCount,
 } Tab;
 
 typedef struct {
@@ -70,7 +61,7 @@ static bool check_module_present(VortexApp* app) {
     case JobTestNrf:
         if(!nrf24_present()) {
             strncpy(app->result,
-                "NRF24 not detected.\nCheck SPI pins:\nCSN=A4, CE=B2.",
+                "NRF24 not detected.\nSwitch = NRF24\nCSN=A4, CE=B2\n5V ON",
                 sizeof(app->result) - 1);
             return false;
         }
@@ -84,7 +75,7 @@ static bool check_module_present(VortexApp* app) {
     case JobTestCc:
         if(!cc1101_init()) {
             strncpy(app->result,
-                "CC1101 not detected.\nCheck external module\nand SPI connection.",
+                "CC1101 not detected.\nSwitch = CC1101\nSub-GHz Module\n= External",
                 sizeof(app->result) - 1);
             return false;
         }
@@ -97,7 +88,7 @@ static bool check_module_present(VortexApp* app) {
     case JobTestEsp:
         if(!esp32_ping()) {
             strncpy(app->result,
-                "ESP32 not responding.\nCheck UART (13/14)\nand Marauder firmware.",
+                "ESP32 not responding.\nSwitch = ESP32\n5V ON\nUART 13/14",
                 sizeof(app->result) - 1);
             return false;
         }
@@ -208,7 +199,7 @@ static int32_t worker_thread(void* ctx) {
         snprintf(app->result, sizeof(app->result),
             "WiFi probe attempt\nSSID: %.32s\nBSSID: %.17s\nRSSI: %d dBm\n"
             "Distance: ~%.1f m\nResponse: %.120s\n\n"
-            "Note: no on-device\npassword guessing.\nUse PMKID capture\n+ hashcat offline.",
+            "Note: offline crack only.\nCapture PMKID then\nhashcat -m 22000.",
             app->wifi_ssid, app->wifi_bssid, app->wifi_rssi,
             (double)rssi_to_distance(app->wifi_rssi, -40, 3.0f),
             rx);
@@ -326,7 +317,7 @@ static void menu_cb(void* context, uint32_t index) {
         case 14: app->job_kind = JobNrfHidTarget; app->seconds = 15; start_worker(app); break;
         case 15: {
             if(!nrf24_present()) {
-                show_text(app, "NRF24 not detected.\nCheck SPI pins:\nCSN=A4, CE=B2.");
+                show_text(app, "NRF24 not detected.\nSwitch = NRF24\n5V ON");
                 break;
             }
             char regs[256];
@@ -363,7 +354,7 @@ static void menu_cb(void* context, uint32_t index) {
         case 19: app->job_kind = JobCcCellScan; start_worker(app); break;
         case 20: {
             if(!cc1101_init()) {
-                show_text(app, "CC1101 not detected.\nCheck external module\nand SPI connection.");
+                show_text(app, "CC1101 not detected.\nSwitch = CC1101\nSub-GHz Module = External");
                 break;
             }
             char regs[256];
@@ -379,7 +370,7 @@ static void menu_cb(void* context, uint32_t index) {
     case TabWiFi:
         switch(index) {
         case 4: app->job_kind = JobWifiScan; start_worker(app); break;
-        case 5: start_esp32_cmd(app, "scan ap", JobEspCmd); break;
+        case 5: start_esp32_cmd(app, "scanall", JobEspCmd); break;
         case 6: start_esp32_cmd(app, "attack -t deauth", JobEspCmd); break;
         case 7: start_esp32_cmd(app, "sniffpmkid -c 6 -d", JobEspCmd); break;
         case 8: start_esp32_cmd(app, "evilportal -c setap", JobEspCmd); break;
@@ -400,10 +391,9 @@ static void menu_cb(void* context, uint32_t index) {
         switch(index) {
         case 4:
             snprintf(app->result, sizeof(app->result),
-                "VORTEX v3.1\nTabs: NRF24/CC1101/WiFi/Other\n"
-                "Module checks: active\n"
-                "Regs: dump on NRF/CC tabs\n"
-                "WiFi: capture + offline crack");
+                "VORTEX v3.2\nSwitch: NRF / ESP32 / CC1101\n5V ON: Settings>GPIO\n"
+                "WiFi: scanall\nCC1101: Module=External\n"
+                "Long ops: Back stops");
             show_text(app, app->result);
             break;
         case 5: start_esp32_cmd(app, "help", JobEspCmd); break;
@@ -428,7 +418,7 @@ static void build_menu_for_tab(VortexApp* app, Tab tab) {
 
     switch(tab) {
     case TabNRF24:
-        submenu_set_header(app->menu, "NRF24 // 2.4 GHz");
+        submenu_set_header(app->menu, "NRF24 // switch=NRF");
         submenu_add_item(app->menu, "CW 2440 MHz", 4, menu_cb, app);
         submenu_add_item(app->menu, "BLE Adv", 5, menu_cb, app);
         submenu_add_item(app->menu, "BLE React", 6, menu_cb, app);
@@ -445,7 +435,7 @@ static void build_menu_for_tab(VortexApp* app, Tab tab) {
         break;
 
     case TabCC1101:
-        submenu_set_header(app->menu, "CC1101 // Sub-GHz");
+        submenu_set_header(app->menu, "CC1101 // switch=CC1101");
         submenu_add_item(app->menu, "OOK carrier", 4, menu_cb, app);
         submenu_add_item(app->menu, "OOK 2K", 5, menu_cb, app);
         submenu_add_item(app->menu, "OOK 650K", 6, menu_cb, app);
@@ -467,8 +457,8 @@ static void build_menu_for_tab(VortexApp* app, Tab tab) {
         break;
 
     case TabWiFi:
-        submenu_set_header(app->menu, "WiFi // Marauder");
-        submenu_add_item(app->menu, "Scan APs (raw)", 4, menu_cb, app);
+        submenu_set_header(app->menu, "WiFi // switch=ESP32");
+        submenu_add_item(app->menu, "Scan APs (scanall)", 4, menu_cb, app);
         submenu_add_item(app->menu, "Scan AP (cmd)", 5, menu_cb, app);
         submenu_add_item(app->menu, "Deauth sweep", 6, menu_cb, app);
         submenu_add_item(app->menu, "PMKID ch6", 7, menu_cb, app);
