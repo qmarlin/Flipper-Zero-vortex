@@ -236,3 +236,23 @@ void nrf24_hid_target(uint32_t seconds) {
     while(furi_get_tick() < end && !nrf_stop) furi_delay_ms(20);
     nrf24_stop();
 }
+
+void nrf24_dump_regs(char* out, size_t out_size) {
+    if(!nrf_inited) nrf24_init();
+    uint8_t cfg = nrf_read_reg(NRF_REG_CONFIG);
+    uint8_t aw = nrf_read_reg(NRF_REG_SETUP_AW);
+    uint8_t rf = nrf_read_reg(NRF_REG_RF_SETUP);
+    uint8_t ch = nrf_read_reg(NRF_REG_RF_CH);
+    uint8_t en = nrf_read_reg(NRF_REG_EN_AA);
+    snprintf(out, out_size,
+        "NRF24 REGISTERS\n"
+        "CONFIG  : 0x%02X\n"
+        "SETUP_AW: 0x%02X\n"
+        "RF_SETUP: 0x%02X\n"
+        "RF_CH   : 0x%02X (%u)\n"
+        "EN_AA   : 0x%02X\n"
+        "SPI %s",
+        cfg, aw, rf, ch, ch, en,
+        aw == 0x03 ? "OK" : "FAIL");
+    nrf24_stop();
+}
