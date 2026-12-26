@@ -63,7 +63,6 @@ static void show_text(VortexApp* app, const char* text) {
     furi_timer_start(app->text_timer, furi_ms_to_ticks(3500));
 }
 
-/* Module presence check per job kind. Returns true if module is alive. */
 static bool check_module_present(VortexApp* app) {
     switch(app->job_kind) {
     case JobNrfRun:
@@ -114,7 +113,6 @@ static int32_t worker_thread(void* ctx) {
     nrf24_clear_stop();
     cc1101_clear_stop();
 
-    /* --- Module presence check FIRST --- */
     if(!check_module_present(app)) {
         app->worker_running = false;
         view_dispatcher_send_custom_event(app->vd, EventJobDone);
@@ -307,7 +305,7 @@ static void open_tab(VortexApp* app, Tab tab) {
 static void menu_cb(void* context, uint32_t index) {
     VortexApp* app = context;
 
-    if(index >= 0 && index < TabCount) {
+    if(index < (uint32_t)TabCount) {
         open_tab(app, (Tab)index);
         return;
     }
@@ -337,6 +335,7 @@ static void menu_cb(void* context, uint32_t index) {
             break;
         }
         case 16: app->job_kind = JobTestNrf; start_worker(app); break;
+        default: break;
         }
         break;
 
@@ -373,6 +372,7 @@ static void menu_cb(void* context, uint32_t index) {
             break;
         }
         case 21: app->job_kind = JobTestCc; start_worker(app); break;
+        default: break;
         }
         break;
 
@@ -392,6 +392,7 @@ static void menu_cb(void* context, uint32_t index) {
         case 15: start_esp32_cmd(app, "stop", JobEspCmd); break;
         case 16: start_esp32_cmd(app, "stopscan", JobEspCmd); break;
         case 17: app->job_kind = JobTestEsp; start_worker(app); break;
+        default: break;
         }
         break;
 
@@ -409,8 +410,11 @@ static void menu_cb(void* context, uint32_t index) {
         case 6: start_esp32_cmd(app, "karma", JobEspCmd); break;
         case 7: start_esp32_cmd(app, "attack -t probe", JobEspCmd); break;
         case 8: start_esp32_cmd(app, "attack -t beacon -l", JobEspCmd); break;
+        default: break;
         }
         break;
+
+    default: break;
     }
 }
 
@@ -488,6 +492,8 @@ static void build_menu_for_tab(VortexApp* app, Tab tab) {
         submenu_add_item(app->menu, "Probe flood", 7, menu_cb, app);
         submenu_add_item(app->menu, "Beacon list", 8, menu_cb, app);
         break;
+
+    default: break;
     }
 
     submenu_set_selected_item(app->menu, 0);
